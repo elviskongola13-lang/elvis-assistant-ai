@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="288dp"
+    android:height="288dp"
+    android:viewportWidth="288"
+    android:viewportHeight="288">
+    <!-- Rounded brand prism tile inside Android 12+ splash safe circle -->
+    <path android:pathData="M108,88h72a20,20 0 0,1 20,20v72a20,20 0 0,1 -20,20h-72a20,20 0 0,1 -20,-20v-72a20,20 0 0,1 20,-20z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="200"
+                android:endY="200"
+                android:startX="88"
+                android:startY="88"
+                android:type="linear">
+                <item android:color="#FF7C3AED" android:offset="0.0" />
+                <item android:color="#FF6366F1" android:offset="0.5" />
+                <item android:color="#FF3B82F6" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <group
+        android:pivotX="16"
+        android:pivotY="16"
+        android:scaleX="3.1"
+        android:scaleY="3.1"
+        android:translateX="128"
+        android:translateY="128">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M8.5,7.5H23.5L20.5,11.75H12.75V14.25H19.5L17.25,17.75H12.75V20.25H23.5L20.5,24.5H8.5V7.5Z" />
+        <path
+            android:fillAlpha="0.92"
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M23,14a2,2 0 1,0 0,4a2,2 0 1,0 0,-4z" />
+    </group>
+</vector>

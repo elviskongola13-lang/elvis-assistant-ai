@@ -1,0 +1,6 @@
+{
+  "name": "ELVIS AI",
+  "description": "Your intelligent AI assistant for English and Swahili chat, study help, coding, math, writing, and visual creation.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

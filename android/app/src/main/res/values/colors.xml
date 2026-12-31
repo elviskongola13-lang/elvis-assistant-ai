@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="elvis_bg_dark">#FF060913</color>
+    <color name="elvis_surface_dark">#FF0D1426</color>
+    <color name="elvis_indigo">#FF6366F1</color>
+    <color name="elvis_violet">#FF7C3AED</color>
+    <color name="elvis_blue">#FF3B82F6</color>
+</resources>

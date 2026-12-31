@@ -1,0 +1,246 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4.1: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateKey(dateKey) {
+      return dateKey is string && dateKey.size() == 10 && dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Tanzania timezone (Africa/Dar_es_Salaam = UTC+3 year-round, no DST)
+    function eatTimestamp(ts) {
+      return ts + duration.value(3, 'h');
+    }
+
+    function pad2(n) {
+      return n < 10 ? '0' + string(n) : string(n);
+    }
+
+    function tanzaniaDateKey(ts) {
+      return string(eatTimestamp(ts).year()) + '-' + pad2(eatTimestamp(ts).month()) + '-' + pad2(eatTimestamp(ts).day());
+    }
+
+    function isCurrentTanzaniaDate(dateKey) {
+      return isValidDateKey(dateKey) && dateKey == tanzaniaDateKey(request.time);
+    }
+
+    // --- Trusted Subscription Lookup (strictly server-only collection) ---
+    function hasActiveVerifiedPro(userId) {
+      return exists(/databases/$(database)/documents/subscriptions/$(userId)) &&
+        get(/databases/$(database)/documents/subscriptions/$(userId)).data.plan == 'pro' &&
+        get(/databases/$(database)/documents/subscriptions/$(userId)).data.status == 'active' &&
+        get(/databases/$(database)/documents/subscriptions/$(userId)).data.dailyImageLimit is int &&
+        get(/databases/$(database)/documents/subscriptions/$(userId)).data.dailyImageLimit > 4 &&
+        get(/databases/$(database)/documents/subscriptions/$(userId)).data.dailyImageLimit <= 500 &&
+        get(/databases/$(database)/documents/subscriptions/$(userId)).data.expiresAt is timestamp &&
+        get(/databases/$(database)/documents/subscriptions/$(userId)).data.expiresAt > request.time;
+    }
+
+    function trustedDailyLimit(userId) {
+      return hasActiveVerifiedPro(userId)
+        ? get(/databases/$(database)/documents/subscriptions/$(userId)).data.dailyImageLimit
+        : 4;
+    }
+
+    // --- Validation Blueprints (verbatim constraints from firebase-blueprint.json) ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'plan', 'dailyImageLimit', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'plan', 'dailyImageLimit', 'proVerifiedPaymentId', 'proExpiresAt', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == userId && isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.plan is string && (data.plan == 'free' || data.plan == 'pro') &&
+        data.dailyImageLimit is int && data.dailyImageLimit >= 4 && data.dailyImageLimit <= 500 &&
+        (!('proVerifiedPaymentId' in data) || (data.proVerifiedPaymentId is string && data.proVerifiedPaymentId.size() <= 128)) &&
+        (!('proExpiresAt' in data) || data.proExpiresAt is timestamp) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == userId && isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDailyUsage(data, userId, dateKey) {
+      return data.keys().hasAll(['uid', 'dateKey', 'usedImages', 'limit', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'dateKey', 'usedImages', 'limit', 'lastChargeId', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == userId && isValidId(data.uid) &&
+        data.dateKey is string && data.dateKey == dateKey && isValidDateKey(data.dateKey) &&
+        data.usedImages is int && data.usedImages >= 0 &&
+        data.limit is int && data.limit >= 4 && data.limit <= 500 &&
+        data.usedImages <= data.limit &&
+        (!('lastChargeId' in data) || (data.lastChargeId is string && data.lastChargeId.size() >= 1 && data.lastChargeId.size() <= 128 && isValidId(data.lastChargeId))) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCreditTransaction(data, userId) {
+      return data.keys().hasAll(['uid', 'dateKey', 'creditsUsed', 'imageCount', 'aspectRatio', 'model', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'dateKey', 'creditsUsed', 'imageCount', 'aspectRatio', 'model', 'createdAt']) &&
+        data.uid is string && data.uid == userId && isValidId(data.uid) &&
+        data.dateKey is string && isValidDateKey(data.dateKey) &&
+        data.creditsUsed is int && data.creditsUsed >= 1 && data.creditsUsed <= 4 &&
+        data.imageCount is int && data.imageCount == data.creditsUsed &&
+        data.aspectRatio is string && data.aspectRatio in ['1:1', '16:9', '9:16', '4:3', '3:4'] &&
+        data.model is string && data.model.size() >= 1 && data.model.size() <= 80 &&
+        data.createdAt is timestamp;
+    }
+
+    // --- /users/{userId} ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().plan == 'free' &&
+        incoming().dailyImageLimit == 4 &&
+        !('proVerifiedPaymentId' in incoming()) &&
+        !('proExpiresAt' in incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().plan == existing().plan &&
+        incoming().dailyImageLimit == existing().dailyImageLimit &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+
+      allow delete: if false;
+
+      // --- /users/{userId}/private/{docId} (PII isolation) ---
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && docId == 'info' && isOwner(userId);
+        allow list: if false;
+
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(docId) &&
+          docId == 'info' &&
+          isValidUserPrivateInfo(incoming(), userId) &&
+          existsAfter(/databases/$(database)/documents/users/$(userId)) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(docId) &&
+          docId == 'info' &&
+          isValidUserPrivateInfo(incoming(), userId) &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+
+        allow delete: if false;
+      }
+
+      // --- /users/{userId}/dailyUsage/{dateKey} ---
+      match /dailyUsage/{dateKey} {
+        allow get: if isValidId(userId) && isValidDateKey(dateKey) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+
+        // First usage document for today (Tanzania UTC+3 server time)
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isCurrentTanzaniaDate(dateKey) &&
+          isValidDailyUsage(incoming(), userId, dateKey) &&
+          exists(/databases/$(database)/documents/users/$(userId)) &&
+          incoming().limit == trustedDailyLimit(userId) &&
+          incoming().usedImages >= 0 &&
+          incoming().usedImages <= 4 &&
+          incoming().usedImages <= incoming().limit &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        // Monotonic increment only — never reset, never decrement; limit always matches trusted server subscription
+        allow update: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isCurrentTanzaniaDate(dateKey) &&
+          isValidDailyUsage(incoming(), userId, dateKey) &&
+          incoming().uid == existing().uid &&
+          incoming().dateKey == existing().dateKey &&
+          incoming().limit == trustedDailyLimit(userId) &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().usedImages > existing().usedImages &&
+          (incoming().usedImages - existing().usedImages) <= 4 &&
+          incoming().usedImages <= incoming().limit &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['usedImages', 'limit', 'lastChargeId', 'updatedAt']);
+
+        allow delete: if false;
+      }
+
+      // --- /users/{userId}/creditTransactions/{txId} (append-only ledger) ---
+      match /creditTransactions/{txId} {
+        allow get: if isValidId(userId) && isValidId(txId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(txId) &&
+          isValidCreditTransaction(incoming(), userId) &&
+          isCurrentTanzaniaDate(incoming().dateKey) &&
+          existsAfter(/databases/$(database)/documents/users/$(userId)/dailyUsage/$(incoming().dateKey)) &&
+          incoming().createdAt == request.time;
+
+        allow update, delete: if false;
+      }
+    }
+
+    // --- /subscriptions/{userId} (strictly server/webhook-managed) ---
+    match /subscriptions/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow write: if false;
+    }
+
+    // --- /test/connection (startup health probe) ---
+    match /test/{docId} {
+      allow get: if isValidId(docId) && docId == 'connection';
+      allow list, write: if false;
+    }
+  }
+}

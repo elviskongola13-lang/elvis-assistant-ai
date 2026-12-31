@@ -1,0 +1,154 @@
+name: Build ELVIS AI Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: false
+        default: "v1.0.0"
+      api_base_url:
+        description: "Optional HTTPS backend URL override (leave blank for default)"
+        required: false
+        default: ""
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+jobs:
+  build-signed-release-apk:
+    name: Build & Verify Signed Release APK (Android 14+ / Galaxy A06)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    env:
+      OUTPUT_APK_NAME: ELVIS-AI-arm64-release.apk
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK (API 35)
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0"
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Prepare secure release signing keystore
+        id: signing
+        env:
+          SECRET_KEYSTORE_B64: ${{ secrets.ELVIS_KEYSTORE_BASE64 }}
+          SECRET_STORE_PASSWORD: ${{ secrets.ELVIS_KEYSTORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.ELVIS_KEY_ALIAS }}
+          SECRET_KEY_PASSWORD: ${{ secrets.ELVIS_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KS_PATH="${RUNNER_TEMP}/elvis-release.jks"
+          if [[ -n "${SECRET_KEYSTORE_B64}" && -n "${SECRET_STORE_PASSWORD}" && -n "${SECRET_KEY_ALIAS}" && -n "${SECRET_KEY_PASSWORD}" ]]; then
+            echo "${SECRET_KEYSTORE_B64}" | base64 --decode > "${KS_PATH}"
+            echo "ELVIS_KEYSTORE_FILE=${KS_PATH}" >> "${GITHUB_ENV}"
+            echo "ELVIS_KEYSTORE_PASSWORD=${SECRET_STORE_PASSWORD}" >> "${GITHUB_ENV}"
+            echo "ELVIS_KEY_ALIAS=${SECRET_KEY_ALIAS}" >> "${GITHUB_ENV}"
+            echo "ELVIS_KEY_PASSWORD=${SECRET_KEY_PASSWORD}" >> "${GITHUB_ENV}"
+            echo "mode=persistent_secret" >> "${GITHUB_OUTPUT}"
+          else
+            GEN_PW="$(openssl rand -base64 32 | tr -d '\n')"
+            echo "::add-mask::${GEN_PW}"
+            keytool -genkeypair -v \
+              -keystore "${KS_PATH}" \
+              -storepass "${GEN_PW}" \
+              -keypass "${GEN_PW}" \
+              -alias "elvis-ai-release" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=ELVIS AI, O=ELVIS AI, C=TZ" >/dev/null 2>&1
+            echo "ELVIS_KEYSTORE_FILE=${KS_PATH}" >> "${GITHUB_ENV}"
+            echo "ELVIS_KEYSTORE_PASSWORD=${GEN_PW}" >> "${GITHUB_ENV}"
+            echo "ELVIS_KEY_ALIAS=elvis-ai-release" >> "${GITHUB_ENV}"
+            echo "ELVIS_KEY_PASSWORD=${GEN_PW}" >> "${GITHUB_ENV}"
+            echo "mode=ephemeral" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Build signed release APK
+        env:
+          INPUT_API_URL: ${{ github.event.inputs.api_base_url }}
+          REPO_API_URL: ${{ vars.ELVIS_API_BASE_URL }}
+        run: |
+          set -euo pipefail
+          TARGET_URL="${INPUT_API_URL:-${REPO_API_URL:-}}"
+          EXTRA_ARGS=()
+          if [[ -n "${TARGET_URL}" ]]; then
+            if [[ "${TARGET_URL}" != https://* ]]; then
+              echo "::error::ELVIS_API_BASE_URL must start with https://"
+              exit 1
+            fi
+            EXTRA_ARGS+=("-PELVIS_API_BASE_URL=${TARGET_URL}")
+          fi
+          gradle assembleRelease --no-daemon --stacktrace "${EXTRA_ARGS[@]}"
+
+      - name: Verify APK exists, metadata, and v2/v3 signature
+        id: verify
+        run: |
+          set -euo pipefail
+          RAW_APK="app/build/outputs/apk/release/app-release.apk"
+          if [[ ! -f "${RAW_APK}" ]]; then
+            echo "::error::Expected signed release APK was not found at ${RAW_APK}"
+            exit 1
+          fi
+          FINAL_APK="${RUNNER_TEMP}/${OUTPUT_APK_NAME}"
+          cp "${RAW_APK}" "${FINAL_APK}"
+          BUILD_TOOLS_DIR="$(find "${ANDROID_HOME}/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)"
+          "${BUILD_TOOLS_DIR}/apksigner" verify --verbose --print-certs "${FINAL_APK}"
+          "${BUILD_TOOLS_DIR}/aapt2" dump badging "${FINAL_APK}" | grep -E "^(package:|sdkVersion:|targetSdkVersion:|application-label:|native-code:)"
+          echo "apk_path=${FINAL_APK}" >> "${GITHUB_OUTPUT}"
+          echo "apk_bytes=$(stat -c%s "${FINAL_APK}")" >> "${GITHUB_OUTPUT}"
+          echo "apk_sha256=$(sha256sum "${FINAL_APK}" | awk '{print $1}')" >> "${GITHUB_OUTPUT}"
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/elvis-release.jks"
+
+      - name: Upload APK as GitHub Actions artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ELVIS-AI-arm64-release-apk
+          path: ${{ steps.verify.outputs.apk_path }}
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Publish direct HTTPS APK download on GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_INPUT: ${{ github.event.inputs.release_tag }}
+          SIGNING_MODE: ${{ steps.signing.outputs.mode }}
+          APK_PATH: ${{ steps.verify.outputs.apk_path }}
+          APK_BYTES: ${{ steps.verify.outputs.apk_bytes }}
+          APK_SHA256: ${{ steps.verify.outputs.apk_sha256 }}
+        run: |
+          set -euo pipefail
+          TAG="${TAG_INPUT:-v1.0.0}"
+          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            TAG="build-${GITHUB_RUN_NUMBER}"
+          fi
+          NOTES="ELVIS AI signed release APK (Android 14+, Galaxy A06 / arm64-v8a). Size: ${APK_BYTES} bytes. SHA-256: ${APK_SHA256}. Signing: ${SIGNING_MODE}."
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${APK_PATH}" --clobber
+          else
+            gh release create "${TAG}" "${APK_PATH}" --title "ELVIS AI ${TAG}" --notes "${NOTES}" --latest
+          fi
+          DIRECT_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${OUTPUT_APK_NAME}"
+          echo "Direct download URL: ${DIRECT_URL}" >> "${GITHUB_STEP_SUMMARY}"

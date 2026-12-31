@@ -1,0 +1,3 @@
+# Optional override for your hosted ELVIS AI backend HTTPS server.
+# Do NOT put GEMINI_API_KEY or any secret API key here!
+elvis.api.baseUrl=https://elvis-ai-backend.onrender.com
