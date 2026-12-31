@@ -1,0 +1,16 @@
+node_modules
+dist
+server.mjs
+android
+.git
+.github
+.env
+.env.*
+!.env.example
+*.log
+*.jks
+*.keystore
+keystore.properties
+local.properties
+coverage
+.DS_Store
